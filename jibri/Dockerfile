@@ -1,50 +1,77 @@
-ARG JITSI_REPO=jitsi
-FROM ${JITSI_REPO}/base-java
+ARG JITSI_REPO=ghcr.io/jitsi
+ARG BASE_TAG=latest
+FROM ${JITSI_REPO}/base-java:${BASE_TAG}
 
-#ARG CHROME_RELEASE=latest
-#ARG CHROMEDRIVER_MAJOR_RELEASE=latest
-ARG CHROME_RELEASE=78.0.3904.97
-ARG CHROMEDRIVER_MAJOR_RELEASE=78
+USER root
 
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+LABEL org.opencontainers.image.title="Jitsi Broadcasting Infrastructure (jibri)"
+LABEL org.opencontainers.image.description="Components for recording and/or streaming a conference."
+LABEL org.opencontainers.image.url="https://github.com/jitsi/jibri"
+LABEL org.opencontainers.image.source="https://github.com/jitsi/docker-jitsi-meet"
+LABEL org.opencontainers.image.documentation="https://jitsi.github.io/handbook/"
 
-RUN \
-	apt-dpkg-wrap apt-get update \
-	&& apt-dpkg-wrap apt-get install -y jibri libgl1-mesa-dri procps \
-	&& apt-cleanup
-
-RUN \
-	[ "${CHROME_RELEASE}" = "latest" ] \
-	&& wget -q https://dl-ssl.google.com/linux/linux_signing_key.pub -O /etc/apt/trusted.gpg.d/google.asc \
-	&& echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" > /etc/apt/sources.list.d/google-chrome.list \
-	&& apt-dpkg-wrap apt-get update \
-	&& apt-dpkg-wrap apt-get install -y google-chrome-stable \
-	&& apt-cleanup \
-	|| true
-
-RUN \
-        [ "${CHROME_RELEASE}" != "latest" ] \
-        && curl -4so "/tmp/google-chrome-stable_${CHROME_RELEASE}-1_amd64.deb" "http://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_RELEASE}-1_amd64.deb" \
-	&& apt-dpkg-wrap apt-get update \
-        && apt-dpkg-wrap apt-get install -y "/tmp/google-chrome-stable_${CHROME_RELEASE}-1_amd64.deb" \
-	&& apt-cleanup \
-	|| true
-
-RUN \
-	[ "${CHROMEDRIVER_MAJOR_RELEASE}" = "latest" ] \
-	&& CHROMEDRIVER_RELEASE="$(curl -4Ls https://chromedriver.storage.googleapis.com/LATEST_RELEASE)" \
-	|| CHROMEDRIVER_RELEASE="$(curl -4Ls https://chromedriver.storage.googleapis.com/LATEST_RELEASE_${CHROMEDRIVER_MAJOR_RELEASE})" \
-	&& curl -4Ls "https://chromedriver.storage.googleapis.com/${CHROMEDRIVER_RELEASE}/chromedriver_linux64.zip" \
-	| zcat >> /usr/bin/chromedriver \
-	&& chmod +x /usr/bin/chromedriver \
-	&& chromedriver --version
-
-RUN \
-        apt-dpkg-wrap apt-get update \
-        && apt-dpkg-wrap apt-get install -y jitsi-upload-integrations jq \
-        && apt-cleanup
+# Chrome and chromedriver are pulled from chrome-for-testing, pinned by version.
+# To use a different channel (stable/beta/dev/canary), look up its current
+# version at https://googlechromelabs.github.io/chrome-for-testing/ and set
+# CHROME_RELEASE to it. Defaults to the latest stable at time of writing.
+ARG CHROME_RELEASE=153.0.8010.36
 
 COPY rootfs/ /
 
+RUN \
+  apt-dpkg-wrap apt-get update && \
+  apt-dpkg-wrap apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
+    dbus \
+    dbus-x11 \
+    fonts-noto \
+    fonts-noto-cjk \
+    jibri \
+    jitsi-autoscaler-sidecar \
+    jitsi-upload-integrations \
+    jq \
+    libatk-bridge2.0-0 \
+    libatk1.0-0 \
+    libatspi2.0-0 \
+    libcap2-bin \
+    libgl1-mesa-dri \
+    libgtk-3-0 \
+    procps \
+    pulseaudio \
+    rclone \
+    rtkit \
+    unzip \
+    && \
+  /usr/bin/install-chrome.sh && \
+  apt-cleanup && \
+\
+  rm -rf /etc/jitsi/jibri && \
+  ln -s /run/jibri/config /etc/jitsi/jibri && \
+\
+  rm -rf /var/log/jitsi/jibri && \
+  ln -s /storage/logs /var/log/jitsi/jibri && \
+\
+  mkdir -p /storage && \
+  chown s6:s6 /storage && \
+\
+  usermod -a -G audio,jibri,jitsi,rtkit,video s6 && \
+  cp -r /home/jibri/. /home/s6 && \
+  rm -rf /home/jibri && \
+  rm -rf /home/s6/.cache /home/s6/.config /home/s6/.local && \
+  ln -s /run/tmp/s6-cache /home/s6/.cache && \
+  ln -s /run/tmp/s6-config /home/s6/.config && \
+  ln -s /run/tmp/s6-local /home/s6/.local && \
+  chown -h s6:s6 /home/s6/.cache /home/s6/.config /home/s6/.local && \
+  chown s6:s6 /home/s6 -R && \
+\
+  dpkgArch="$(dpkg --print-architecture)" && \
+  case "${dpkgArch##*-}" in \
+    "amd64") SC_ARCH=x86_64 ;; \
+    "arm64") SC_ARCH=aarch64 ;; \
+    *) echo "unsupported architecture"; exit 1 ;; \
+  esac && \
+  wget -qO /usr/bin/shm-check https://github.com/saghul/shm-check/releases/download/v1.0.0/shm-check-${SC_ARCH} && \
+  chmod +x /usr/bin/shm-check
+
 VOLUME /config
 
+USER s6
